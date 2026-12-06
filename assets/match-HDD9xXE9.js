@@ -7,6 +7,8 @@ import { t as START_POSES } from "./alliance-BJPSvwxo.js";
 // Medidas tiradas da própria arena 3D (fitas do CAD oficial), em metros.
 // Vermelho em −x, azul em +x; −z é o lado de cima da figura 9-2 do manual.
 const F = 1.7929; // face interna da parede
+const LIM = F - 0.24; // centro do robô: o robô inteiro fica dentro das paredes
+const inF = (v) => +clamp(v, -LIM, LIM).toFixed(3);
 const ZONES = {
   loading: {
     RED: { x0: -1.8, x1: -1.501, z0: -1.184, z1: -0.607 },
@@ -274,8 +276,37 @@ class Match {
   addPoint(x, z) {
     if (Math.abs(x) > F - 0.05 || Math.abs(z) > F - 0.05) return;
     const P = this.poses(), prev = P[this.sel + 1] ?? P[0];
-    this.insert({ type: "move", x: +clamp(x, -F + 0.15, F - 0.15).toFixed(3), z: +clamp(z, -F + 0.15, F - 0.15).toFixed(3), h: Math.round(yawToScreen(prev.yaw)) });
+    this.insert({ type: "move", x: inF(x), z: inF(z), h: Math.round(yawToScreen(prev.yaw)) });
   }
+  // VR: botão "+ Novo ponto" cria um ponto à frente; o gatilho no mapa edita o ponto selecionado
+  moveIdx() { for (let i = Math.min(this.sel, this.steps.length - 1); i >= 0; i--) if (this.steps[i].type === "move") return i; return -1; }
+  addNext() {
+    const P = this.poses(), prev = P[this.sel + 1] ?? P[0];
+    let x = prev.x + Math.sin(prev.yaw) * 0.45, z = prev.z + Math.cos(prev.yaw) * 0.45;
+    if (Math.abs(x) > LIM || Math.abs(z) > LIM) { x = prev.x * 0.7; z = prev.z * 0.7; }
+    this.insert({ type: "move", x: inF(x), z: inF(z), h: Math.round(yawToScreen(prev.yaw)) });
+  }
+  grab(x, z) {
+    const P = this.poses(), hi = this.moveIdx();
+    if (hi >= 0) {
+      const p = P[hi + 1];
+      if (Math.hypot(x - (p.x + Math.sin(p.yaw) * 0.42), z - (p.z + Math.cos(p.yaw) * 0.42)) < 0.16) { this.sel = hi; this.drag = { kind: "rot", i: hi }; this.refresh(); return; }
+    }
+    for (let i = this.steps.length - 1; i >= 0; i--) {
+      const st = this.steps[i];
+      if (st.type === "move" && Math.hypot(x - st.x, z - st.z) < 0.18) { this.sel = i; this.drag = { kind: "move", i }; this.refresh(); return; }
+    }
+    if (hi < 0) { this.addPoint(x, z); this.drag = { kind: "move", i: this.sel }; return; }
+    this.sel = hi; this.drag = { kind: "move", i: hi }; this.dragTo(x, z);
+  }
+  dragTo(x, z) {
+    const d = this.drag, st = d && this.steps[d.i];
+    if (!st || st.type !== "move") return;
+    if (d.kind === "move") { st.x = inF(x); st.z = inF(z); }
+    else { const yaw = Math.atan2(x - st.x, z - st.z); st.h = Math.round(yawToScreen(yaw) / 5) * 5; }
+    this.refresh();
+  }
+  release() { this.drag = null; }
   undo() {
     if (this.sel < 0) return;
     this.steps.splice(this.sel, 1);
@@ -364,7 +395,7 @@ class Match {
   view(R) {
     R = R || { x: 0, y: 0, w: this.ui.cv.width, h: this.ui.cv.height };
     const W = R.w, H = R.h;
-    const X0 = -3.3, X1 = 3.3, Z0 = -1.98, Z1 = 1.98;
+    const X1 = R.xr || 3.3, X0 = -X1, Z0 = -1.98, Z1 = 1.98;
     const s = Math.min(W / (X1 - X0), H / (Z1 - Z0));
     const ox = R.x + (W - s * (X1 - X0)) / 2 - X0 * s, oz = R.y + (H - s * (Z1 - Z0)) / 2 - Z0 * s;
     return { s, toC: (x, z) => [ox + x * s, oz + z * s], toW: (cx, cz) => [(cx - ox) / s, (cz - oz) / s] };
@@ -430,6 +461,7 @@ class Match {
       g.beginPath(); g.moveTo(0, 0); g.lineTo(0, fp.halfZ * s * 1.2); g.strokeStyle = "#111"; g.lineWidth = 4; g.stroke();
       g.restore();
     };
+    const hsel = this.moveIdx();
     const ally = START_POSES[this.startId]?.alliance === "BLUE" ? "#2563eb" : "#dc2626";
     robot(P[0], 0.9, ally);
     let n = 0;
@@ -441,7 +473,7 @@ class Match {
         const [cx, cz] = toC(p.x, p.z);
         g.beginPath(); g.arc(cx, cz, 13, 0, Math.PI * 2); g.fillStyle = i === this.sel ? "#4ade80" : "#166534"; g.fill();
         g.fillStyle = "#fff"; g.font = "700 15px system-ui"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(String(i + 1), cx, cz + 1);
-        if (i === this.sel) {
+        if (i === hsel) {
           const [hx, hz] = toC(p.x + Math.sin(p.yaw) * 0.42, p.z + Math.cos(p.yaw) * 0.42);
           g.beginPath(); g.moveTo(cx, cz); g.lineTo(hx, hz); g.strokeStyle = "#fff"; g.lineWidth = 2; g.stroke();
           g.beginPath(); g.arc(hx, hz, 10, 0, Math.PI * 2); g.fillStyle = "#fff"; g.fill();
@@ -477,14 +509,14 @@ class Match {
       }
       if (Math.abs(x) > F - 0.05 || Math.abs(z) > F - 0.05) return;
       const prev = P[this.sel + 1] ?? P[0];
-      this.insert({ type: "move", x: +x.toFixed(3), z: +z.toFixed(3), h: Math.round(yawToScreen(prev.yaw)) });
+      this.insert({ type: "move", x: inF(x), z: inF(z), h: Math.round(yawToScreen(prev.yaw)) });
       drag = { kind: "move", i: this.sel };
       cv.setPointerCapture(e.pointerId);
     });
     cv.addEventListener("pointermove", (e) => {
       if (!drag) return;
       const [x, z] = pt(e), st = this.steps[drag.i];
-      if (drag.kind === "move") { st.x = +clamp(x, -F + 0.15, F - 0.15).toFixed(3); st.z = +clamp(z, -F + 0.15, F - 0.15).toFixed(3); }
+      if (drag.kind === "move") { st.x = inF(x); st.z = inF(z); }
       else { const yaw = Math.atan2(x - st.x, z - st.z); st.h = Math.round(yawToScreen(yaw) / 5) * 5; }
       this.refresh();
     });
@@ -520,8 +552,10 @@ class Match {
     this.hud();
     this.sound.clip("start", () => this.sound.start());
     this.banner("AUTÔNOMO", "o robô segue o caminho que você desenhou", 2200);
-    const loop = () => { this.raf = requestAnimationFrame(loop); this.tick(); };
-    loop();
+    // setInterval e não requestAnimationFrame: no Quest o rAF da janela fica parado durante o VR
+    clearInterval(this.raf);
+    this.raf = setInterval(() => { try { this.tick(); } catch (e) { console.error(e); } }, 33);
+    this.tick();
   }
 
   autoStep(dt, pose) {
@@ -685,7 +719,7 @@ class Match {
   }
 
   finish() {
-    cancelAnimationFrame(this.raf);
+    clearInterval(this.raf);
     const r = this.tally();
     this.hud();
     this.result = r;
@@ -776,7 +810,7 @@ class Match {
   }
 
   cleanup(full) {
-    cancelAnimationFrame(this.raf);
+    clearInterval(this.raf);
     this.hudEl?.remove(); this.hudEl = null;
     this.bannerEl?.remove();
     try { speechSynthesis.cancel(); } catch {}
