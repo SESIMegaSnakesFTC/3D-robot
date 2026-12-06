@@ -71,8 +71,28 @@ function createSounds() {
       speechSynthesis.speak(u);
     } catch {}
   }
+  // sons reais da partida (gravados do timer oficial); os sintetizados ficam de reserva
+  const CLIPS = { start: "1-inicio-auto", autoEnd: "2-fim-auto-buzina", drivers: "3-drivers-3-2-1", tele: "4-inicio-teleop", warn: "5-aviso-20s", end: "6-fim-partida" };
+  const buf = {};
+  let loading = null;
+  function load() {
+    if (loading) return loading;
+    const c = ac();
+    loading = Promise.all(Object.entries(CLIPS).map(async ([k, f]) => {
+      try { const r = await fetch(new URL(`./snd/${f}.mp3`, import.meta.url)); buf[k] = await c.decodeAudioData(await r.arrayBuffer()); } catch (e) { console.warn("[match] som", f, e); }
+    }));
+    return loading;
+  }
+  function clip(k, fallback) {
+    const b = buf[k];
+    if (!b) { fallback?.(); return; }
+    const c = ac(), src = c.createBufferSource(), g = c.createGain();
+    g.gain.value = 0.9; src.buffer = b; src.connect(g).connect(c.destination); src.start();
+  }
   return {
-    unlock() { try { ac().resume(); } catch {} },
+    unlock() { try { ac().resume(); load(); } catch {} },
+    load,
+    clip,
     // início da partida: fanfarra curta subindo
     start() { [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.12, 0.35, { type: "sawtooth", gain: 0.12 })); tone(1047, 0.48, 0.9, { type: "sawtooth", gain: 0.12 }); },
     // fim do autônomo / fim da partida: buzina
@@ -184,6 +204,8 @@ class Match {
     this.steps = this.load(this.startId);
     this.sel = this.steps.length - 1;
     this.phase = "plan";
+    this.starting = false;
+    try { this.sound.load(); } catch {}
     this.result = null;
     this.bannerInfo = null;
     if (this.kind !== "dom") { this.refresh(); return; }
@@ -472,8 +494,12 @@ class Match {
   }
 
   // ------------------------------------------------ partida
-  begin() {
+  async begin() {
+    if (this.starting || this.phase !== "plan") return;
+    this.starting = true;
     this.sound.unlock();
+    await Promise.race([this.sound.load(), new Promise((r) => setTimeout(r, 2500))]);
+    this.starting = false;
     this.save();
     this.ui?.ov.remove();
     this.ui = null;
@@ -492,7 +518,7 @@ class Match {
     this.marks = new Set();
     a.setController((dt, pose) => this.autoStep(dt, pose));
     this.hud();
-    this.sound.start();
+    this.sound.clip("start", () => this.sound.start());
     this.banner("AUTÔNOMO", "o robô segue o caminho que você desenhou", 2200);
     const loop = () => { this.raf = requestAnimationFrame(loop); this.tick(); };
     loop();
@@ -546,28 +572,30 @@ class Match {
       this.score.autoPark = this.parked();
       a.setController(() => ({}));
       a.driveButtons({});
-      this.sound.buzzer();
+      this.sound.clip("autoEnd", () => this.sound.buzzer());
       this.banner("FIM DO AUTÔNOMO", "", 2500);
     }
     if (this.phase === "trans") {
       const k = t - T_AUTO;
-      if (k >= 2.6 && this.mark("pick")) { this.sound.say("Drivers, pick up your controllers"); this.banner("DRIVERS, PICK UP YOUR CONTROLLERS", "pilotos, peguem os controles", 2600); }
-      for (const [i, n] of [[5, 3], [6, 2], [7, 1]]) if (k >= i && this.mark("c" + n)) { this.sound.beep(); this.sound.say(String(["", "one", "two", "three"][n])); this.banner(String(n), "", 900); }
+      if (k >= 1.45 && this.mark("drv")) this.sound.clip("drivers", () => { this.noClip = true; });
+      if (k >= 2.6 && this.mark("pick")) { this.noClip && this.sound.say("Drivers, pick up your controllers"); this.banner("DRIVERS, PICK UP YOUR CONTROLLERS", "pilotos, peguem os controles", 2600); }
+      for (const [i, n] of [[4.75, 3], [5.85, 2], [6.95, 1]]) if (k >= i && this.mark("c" + n)) { if (this.noClip) { this.sound.beep(); this.sound.say(String(["", "one", "two", "three"][n])); } this.banner(String(n), "", 900); }
       if (t >= T_AUTO + T_TRANS) {
         this.phase = "tele";
         a.setController(null);
-        this.sound.bell();
+        this.sound.clip("tele", () => this.sound.bell());
         this.banner("TELEOPERADO", "agora é com você", 1800);
       }
     }
     if (this.phase === "tele") {
       const left = T_AUTO + T_TRANS + T_TELE - t;
-      if (left <= 60 && this.mark("min")) { this.sound.whistle(); this.banner("1 MINUTO", "Flowers liberadas · Nectar restante pode entrar", 2200); }
+      if (left <= 20 && this.mark("w20")) { this.sound.clip("warn", () => this.sound.whistle()); this.banner("20 SEGUNDOS", "reta final da partida", 2000); }
+      if (left <= 60 && this.mark("min")) { this.banner("1 MINUTO", "Flowers liberadas · Nectar restante pode entrar", 2200); }
       if (left <= 0) {
         this.phase = "post";
         a.setController(() => ({}));
         a.driveButtons({});
-        this.sound.buzzer(true);
+        this.sound.clip("end", () => this.sound.buzzer(true));
         this.banner("FIM DA PARTIDA", "esperando tudo parar…", 2200);
         this.score.telePark = this.parked();
         setTimeout(() => this.finish(), 2500);
