@@ -558,16 +558,35 @@ class Match {
     this.tick();
   }
 
+  // tem bola de flower na frente dos braços abaixados e espaço no robô?
+  flowerReady(pose) {
+    const a = this.arena, m = a.mech;
+    if (!m?.armsLowered || a.sim.inventory.space <= 0) return false;
+    const s = Math.sin(pose.yaw), c = Math.cos(pose.yaw);
+    return a.sim.balls.some((b) => {
+      if (b.state !== "FLOWER") return false;
+      const dx = b.home.x - pose.x, dz = b.home.z - pose.z, fw = dx * s + dz * c, lat = dx * c - dz * s;
+      return Math.abs(lat) <= 0.2 && fw >= 0.17 && fw <= 0.46;
+    });
+  }
   autoStep(dt, pose) {
     const a = this.arena, ex = this.exec, st = this.steps[ex.i];
     const out = { strafe: 0, forward: 0, turn: 0 };
     const press = (lb) => { a.driveButtons({ ...ex.btn, lb }); };
     if (this.phase !== "auto" || !st) { a.driveButtons({ rb: ex.btn.rb, lb: false, rt: false }); return out; }
     ex.t += dt;
-    const next = () => { ex.i++; ex.t = 0; ex.from = null; };
+    const next = () => { ex.i++; ex.t = 0; ex.from = null; ex.best = null; ex.stall = 0; ex.eat = 0; };
     if (st.type === "move") {
       const yawT = screenToYaw(st.h), dx = st.x - pose.x, dz = st.z - pose.z, dist = Math.hypot(dx, dz), eYaw = wrap(yawT - pose.yaw);
-      if ((dist < 0.03 && Math.abs(eYaw) < rad(3)) || ex.t > 6) { next(); press(false); return out; }
+      // sem progresso (encostou na flower/parede): não fica parado até o tempo limite
+      const err = dist + 0.15 * Math.abs(eYaw);
+      if (ex.best == null || err < ex.best - 0.004) { ex.best = err; ex.stall = 0; } else ex.stall = (ex.stall || 0) + dt;
+      const arrived = (dist < 0.04 && Math.abs(eYaw) < rad(4)) || ex.stall > 0.5 || ex.t > 6;
+      if (arrived) {
+        // braços abaixados na frente de uma flower: espera comer as bolas antes de seguir
+        if (this.flowerReady(pose) && (ex.eat = (ex.eat || 0) + dt) < 2.5) { press(false); return out; }
+        next(); press(false); return out;
+      }
       const v = dist > 1e-4 ? clamp(dist * 2.6, 0.12, 1) : 0, vx = (dx / (dist || 1)) * v, vz = (dz / (dist || 1)) * v;
       const sy = Math.sin(pose.yaw), cy = Math.cos(pose.yaw);
       out.forward = vx * sy + vz * cy;
@@ -579,6 +598,7 @@ class Match {
       const m = a.mech?.state;
       if (!m) { next(); }
       else if (m.armsDown !== st.down && !ex.from) { ex.from = 1; press(true); return out; }
+      else if (m.armsDown !== st.down && ex.t > 0.12) next(); // sem espaço para abaixar: segue sem travar
       else if ((m.armsDown === st.down && Math.abs(m.armFrac - (st.down ? 1 : 0)) < 0.02) || ex.t > 1.5) next();
     } else if (st.type === "shoot") {
       ex.btn.rt = a.sim.count > 0 && ex.t < 3.5;
