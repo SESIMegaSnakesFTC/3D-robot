@@ -141,25 +141,25 @@ function el(tag, cls, text) {
 // ---------------------------------------------------------------- partida
 let active = null;
 
-export async function openMatch(ctx) {
-  if (active) return active.focus?.();
+export async function openMatch(ctx, opts = {}) {
+  if (active) return active;
   const { viewer, arena } = ctx;
-  if (viewer.renderer.xr.isPresenting) {
-    ctx.status?.("A partida completa funciona por enquanto só no computador.");
-    return;
-  }
+  const ui = opts.ui || (viewer.renderer.xr.isPresenting ? "xr" : "dom");
   if (!document.getElementById("mt-style")) {
     const s = el("style"); s.id = "mt-style"; s.textContent = CSS; document.head.append(s);
   }
   if (arena.mode !== "arena") await ctx.setMode("arena");
   if (!arena.sim || !arena.drive) return;
-  active = new Match(ctx);
+  active = new Match(ctx, ui);
   active.plan();
+  return active;
 }
 
 class Match {
-  constructor(ctx) {
+  constructor(ctx, ui = "dom") {
     this.ctx = ctx;
+    this.kind = ui;
+    this.phase = "plan";
     this.arena = ctx.arena;
     this.sound = createSounds();
     this.raf = 0;
@@ -183,6 +183,10 @@ class Match {
     this.startId = a.startId;
     this.steps = this.load(this.startId);
     this.sel = this.steps.length - 1;
+    this.phase = "plan";
+    this.result = null;
+    this.bannerInfo = null;
+    if (this.kind !== "dom") { this.refresh(); return; }
 
     const ov = el("div", "mt-overlay");
     ov.setAttribute("role", "dialog");
@@ -192,19 +196,10 @@ class Match {
     const sel = el("select");
     sel.setAttribute("aria-label", "Largada");
     for (const id of Object.keys(START_POSES)) sel.append(new Option(`Largada ${id}`, id, false, id === this.startId));
-    sel.onchange = () => {
-      this.save();
-      this.startId = sel.value;
-      a.setStart(sel.value);
-      const ui = document.querySelector('.app-modes [data-act="start"]');
-      if (ui) ui.value = sel.value;
-      this.steps = this.load(sel.value);
-      this.sel = this.steps.length - 1;
-      this.refresh();
-    };
+    sel.onchange = () => this.setStart(sel.value);
     const time = el("span", "mt-time");
     const clear = el("button", "mt-btn mt-danger", "Limpar");
-    clear.onclick = () => { this.steps = []; this.sel = -1; this.refresh(); };
+    clear.onclick = () => this.clear();
     const cancel = el("button", "mt-btn", "Cancelar");
     cancel.onclick = () => this.abort();
     const go = el("button", "mt-btn mt-primary", "Começar partida ▶");
@@ -237,6 +232,38 @@ class Match {
     this.refresh();
   }
 
+  setStart(id) {
+    this.save();
+    this.startId = id;
+    this.arena.setStart(id);
+    this.arena.drive && this.arena.resetRobot();
+    const ui = document.querySelector('.app-modes [data-act="start"]');
+    if (ui) ui.value = id;
+    if (this.ui) this.ui.sel.value = id;
+    this.steps = this.load(id);
+    this.sel = this.steps.length - 1;
+    this.refresh();
+  }
+  cycleStart(dir) {
+    const ids = Object.keys(START_POSES), i = ids.indexOf(this.startId);
+    this.setStart(ids[(i + dir + ids.length) % ids.length]);
+  }
+  // ações usadas pelo painel do VR
+  addPoint(x, z) {
+    if (Math.abs(x) > F - 0.05 || Math.abs(z) > F - 0.05) return;
+    const P = this.poses(), prev = P[this.sel + 1] ?? P[0];
+    this.insert({ type: "move", x: +clamp(x, -F + 0.15, F - 0.15).toFixed(3), z: +clamp(z, -F + 0.15, F - 0.15).toFixed(3), h: Math.round(yawToScreen(prev.yaw)) });
+  }
+  undo() {
+    if (this.sel < 0) return;
+    this.steps.splice(this.sel, 1);
+    this.sel = Math.min(this.sel - 1 < 0 && this.steps.length ? 0 : this.sel - 1, this.steps.length - 1);
+    this.refresh();
+  }
+  clear() { this.steps = []; this.sel = -1; this.refresh(); }
+  rotateSel(d) {
+    for (let i = this.sel; i >= 0; i--) if (this.steps[i]?.type === "move") { this.steps[i].h = Math.round(this.steps[i].h + d); this.refresh(); return; }
+  }
   load(id) {
     try { const s = JSON.parse(localStorage.getItem(STORE + id)); if (Array.isArray(s)) return s; } catch {}
     return [];
@@ -275,6 +302,8 @@ class Match {
   }
 
   refresh() {
+    this.rev = (this.rev | 0) + 1;
+    if (!this.ui) { this.save(); return; }
     const { list, time } = this.ui;
     list.replaceChildren();
     const label = (s) => s.type === "move" ? `Ir até (${s.x.toFixed(2)}, ${s.z.toFixed(2)})`
@@ -310,23 +339,26 @@ class Match {
   }
 
   // ---- desenho do campo visto de cima (vermelho à esquerda, como no manual)
-  view() {
-    const cv = this.ui.cv, W = cv.width, H = cv.height;
+  view(R) {
+    R = R || { x: 0, y: 0, w: this.ui.cv.width, h: this.ui.cv.height };
+    const W = R.w, H = R.h;
     const X0 = -3.3, X1 = 3.3, Z0 = -1.98, Z1 = 1.98;
     const s = Math.min(W / (X1 - X0), H / (Z1 - Z0));
-    const ox = (W - s * (X1 - X0)) / 2 - X0 * s, oz = (H - s * (Z1 - Z0)) / 2 - Z0 * s;
+    const ox = R.x + (W - s * (X1 - X0)) / 2 - X0 * s, oz = R.y + (H - s * (Z1 - Z0)) / 2 - Z0 * s;
     return { s, toC: (x, z) => [ox + x * s, oz + z * s], toW: (cx, cz) => [(cx - ox) / s, (cz - oz) / s] };
   }
 
-  draw() {
-    const { cv } = this.ui, g = cv.getContext("2d"), { s, toC } = this.view();
+  draw() { const cv = this.ui.cv; this.drawMap(cv.getContext("2d"), { x: 0, y: 0, w: cv.width, h: cv.height }); }
+  drawMap(g, R) {
+    const { s, toC } = this.view(R);
+    g.save(); g.beginPath(); g.rect(R.x, R.y, R.w, R.h); g.clip();
     const rect = (r, fill, stroke, lw = 3) => {
       const [a, b] = toC(r.x0, r.z0), [c, d] = toC(r.x1, r.z1);
       if (fill) { g.fillStyle = fill; g.fillRect(a, b, c - a, d - b); }
       if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw; g.strokeRect(a, b, c - a, d - b); }
     };
-    g.clearRect(0, 0, cv.width, cv.height);
-    g.fillStyle = "#0b0f14"; g.fillRect(0, 0, cv.width, cv.height);
+    g.clearRect(R.x, R.y, R.w, R.h);
+    g.fillStyle = "#0b0f14"; g.fillRect(R.x, R.y, R.w, R.h);
     rect(ZONES.alliance.RED, "rgba(220,38,38,.22)", "#ef4444");
     rect(ZONES.alliance.BLUE, "rgba(37,99,235,.22)", "#3b82f6");
     g.fillStyle = "rgba(255,255,255,.8)"; g.font = "600 20px system-ui"; g.textAlign = "center";
@@ -400,6 +432,7 @@ class Match {
       }
     });
     g.textBaseline = "alphabetic";
+    g.restore();
   }
 
   bindCanvas(cv) {
@@ -442,7 +475,7 @@ class Match {
   begin() {
     this.sound.unlock();
     this.save();
-    this.ui.ov.remove();
+    this.ui?.ov.remove();
     this.ui = null;
     const a = this.arena;
     a.resetRobot();
@@ -589,7 +622,7 @@ class Match {
   }
 
   hud() {
-    if (!this.hudEl) {
+    if (!this.hudEl && this.kind === "dom") {
       const h = el("div", "mt-score");
       h.setAttribute("aria-live", "off");
       h.innerHTML = `<div class="mt-red"><span class="mt-num" data-k="RED">0</span><span class="mt-team" data-t="RED"></span></div><div class="mt-mid"><span class="mt-phase"></span><span class="mt-clock"></span></div><div class="mt-blue"><span class="mt-num" data-k="BLUE">0</span><span class="mt-team" data-t="BLUE"></span></div>`;
@@ -604,12 +637,16 @@ class Match {
     else if (this.phase === "tele") { left = T_AUTO + T_TRANS + T_TELE - t; phase = left <= 60 ? "TELEOP · FINAL" : "TELEOPERADO"; }
     else { phase = "FIM"; left = 0; }
     left = Math.max(0, Math.ceil(left));
+    this.board = { label: phase, clock: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`, red: r.RED.total, blue: r.BLUE.total };
+    if (!this.hudEl) return;
     this.hudEl.querySelector(".mt-phase").textContent = phase;
     this.hudEl.querySelector(".mt-clock").textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
     for (const s of ["RED", "BLUE"]) this.hudEl.querySelector(`[data-k="${s}"]`).textContent = String(r[s].total);
   }
 
   banner(text, small, ms) {
+    this.bannerInfo = { text, small, until: performance.now() + ms };
+    if (this.kind !== "dom") return;
     this.bannerEl?.remove();
     const b = el("div", "mt-banner", text);
     if (small) b.append(el("small", null, small));
@@ -623,6 +660,9 @@ class Match {
     cancelAnimationFrame(this.raf);
     const r = this.tally();
     this.hud();
+    this.result = r;
+    this.phase = "done";
+    if (this.kind !== "dom") return;
     const ov = el("div", "mt-results");
     const card = el("div", "mt-card");
     const R = r.RED, B = r.BLUE;
@@ -655,14 +695,56 @@ class Match {
       el("p", "mt-hint", "Simulação simplificada: a aliança adversária não tem robôs, a NECTAR da Alliance Area e as FLOWERS (dono e bônus de NECTAR) não são simuladas, e não há faltas."));
     const foot = el("div", "mt-foot");
     const again = el("button", "mt-btn mt-primary", "Jogar de novo");
-    again.onclick = () => { ov.remove(); this.cleanup(false); this.plan(); };
+    again.onclick = () => this.again();
     const close = el("button", "mt-btn", "Fechar");
-    close.onclick = () => { ov.remove(); this.end(); };
+    close.onclick = () => this.end();
     foot.append(close, again);
     card.append(foot);
     ov.append(card);
     document.body.append(ov);
     this.resultsEl = ov;
+  }
+
+  again() { this.resultsEl?.remove(); this.resultsEl = null; this.cleanup(false); this.plan(); }
+  close() { this.end(); }
+
+  stepLabel(i) {
+    const st = this.steps[i];
+    if (!st) return "Nenhum passo: toque no mapa para criar um ponto";
+    const t = st.type === "move" ? `ir até o ponto · ângulo ${Math.round(st.h)}°` : st.type === "feeder" ? (st.on ? "ligar feeder" : "desligar feeder") : st.type === "arms" ? (st.down ? "abaixar braços (flower)" : "levantar braços") : st.type === "shoot" ? "disparar as bolas" : `esperar ${st.s} s`;
+    return `Passo ${i + 1} de ${this.steps.length}: ${t}`;
+  }
+  selStep(d) { if (this.steps.length) { this.sel = clamp(this.sel + d, 0, this.steps.length - 1); this.refresh(); } }
+  // retrato do estado para o painel e o placar do VR
+  snapshot() {
+    if (this.phase === "plan") {
+      return {
+        phase: "plan", startId: this.startId, ours: START_POSES[this.startId]?.alliance ?? "RED", sel: this.sel,
+        est: Math.round(this.estimate() * 10) / 10,
+        n: this.steps.length,
+        rev: this.rev | 0, label: this.stepLabel(this.sel),
+      };
+    }
+    const bi = this.bannerInfo && performance.now() < this.bannerInfo.until ? this.bannerInfo : null;
+    const out = { phase: this.phase, ours: this.alliance, ...(this.board || { label: "", clock: "0:00", red: 0, blue: 0 }), banner: bi?.text || "", bannerSmall: bi?.small || "", balls: this.arena.sim?.count ?? 0 };
+    if (this.phase === "done" && this.result) {
+      const R = this.result.RED, B = this.result.BLUE, me = this.result[this.alliance];
+      const c = (f, n) => [f(R) + (n ? ` (${n(R)})` : ""), f(B) + (n ? ` (${n(B)})` : "")];
+      out.win = R.total === B.total ? "EMPATE" : R.total > B.total ? "ALIANÇA VERMELHA VENCEU" : "ALIANÇA AZUL VENCEU";
+      out.rows = [
+        ["LEAVE (auto)", ...c((x) => x.leave)],
+        ["PARK no autônomo", ...c((x) => x.autoPark)],
+        ["HIVE TIP no autônomo", ...c((x) => x.tipsAuto, (x) => `${x.tipsAuto / POINTS.tip}×`)],
+        ["HIVE TIP no teleoperado", ...c((x) => x.tipsTele, (x) => `${x.tipsTele / POINTS.tip}×`)],
+        ["Bolas na CELL para cima", ...c((x) => x.cell, (x) => x.cellN)],
+        ["Bolas no GARDEN", ...c((x) => x.garden, (x) => x.gardenN)],
+        ["PARK no fim", ...c((x) => x.telePark)],
+        ["TOTAL", String(R.total), String(B.total)],
+      ];
+      const sw = me.leave + me.autoPark + me.telePark;
+      out.rp = `RP: SWARM ${sw >= 16 ? "✓" : "✗"} (${sw} pts) · POLLINATOR 1 ${me.tips >= 4 ? "✓" : "✗"} · POLLINATOR 2 ${me.tips >= 7 ? "✓" : "✗"}`;
+    }
+    return out;
   }
 
   cleanup(full) {
@@ -687,4 +769,5 @@ class Match {
 }
 
 export function stopMatch() { active?.abort(); }
+export function getMatch() { return active; }
 export function matchActive() { return !!active; }
