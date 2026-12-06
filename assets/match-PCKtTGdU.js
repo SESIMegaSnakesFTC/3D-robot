@@ -74,14 +74,14 @@ function createSounds() {
     } catch {}
   }
   // sons reais da partida (gravados do timer oficial); os sintetizados ficam de reserva
-  const CLIPS = { start: "1-inicio-auto", autoEnd: "2-fim-auto-buzina", drivers: "3-drivers-3-2-1", tele: "4-inicio-teleop", warn: "5-aviso-20s", end: "6-fim-partida" };
+  const CLIPS = { start: "1-inicio-auto", autoEnd: "2-fim-auto-buzina", drivers: "3-drivers-3-2-1", tele: "4-inicio-teleop", warn: "5-aviso-20s", end: "6-fim-partida", min: "7-um-minuto" };
   const buf = {};
   let loading = null;
   function load() {
     if (loading) return loading;
     const c = ac();
     loading = Promise.all(Object.entries(CLIPS).map(async ([k, f]) => {
-      try { const r = await fetch(new URL(`./snd/${f}.mp3`, import.meta.url)); buf[k] = await c.decodeAudioData(await r.arrayBuffer()); } catch (e) { console.warn("[match] som", f, e); }
+      try { const r = await fetch(new URL(`./snd2/${f}.mp3`, import.meta.url)); buf[k] = await c.decodeAudioData(await r.arrayBuffer()); } catch (e) { console.warn("[match] som", f, e); }
     }));
     return loading;
   }
@@ -611,9 +611,9 @@ class Match {
     }
     if (this.phase === "trans") {
       const k = t - T_AUTO;
-      if (k >= 1.45 && this.mark("drv")) this.sound.clip("drivers", () => { this.noClip = true; });
-      if (k >= 2.6 && this.mark("pick")) { this.noClip && this.sound.say("Drivers, pick up your controllers"); this.banner("DRIVERS, PICK UP YOUR CONTROLLERS", "pilotos, peguem os controles", 2600); }
-      for (const [i, n] of [[4.75, 3], [5.85, 2], [6.95, 1]]) if (k >= i && this.mark("c" + n)) { if (this.noClip) { this.sound.beep(); this.sound.say(String(["", "one", "two", "three"][n])); } this.banner(String(n), "", 900); }
+      if (k >= 2.07 && this.mark("drv")) this.sound.clip("drivers", () => { this.noClip = true; });
+      if (k >= 2.9 && this.mark("pick")) { this.noClip && this.sound.say("Drivers, pick up your controllers"); this.banner("DRIVERS, PICK UP YOUR CONTROLLERS", "pilotos, peguem os controles", 2600); }
+      for (const [i, n] of [[5.0, 3], [6.0, 2], [7.0, 1]]) if (k >= i && this.mark("c" + n)) { if (this.noClip) { this.sound.beep(); this.sound.say(String(["", "one", "two", "three"][n])); } this.banner(String(n), "", 900); }
       if (t >= T_AUTO + T_TRANS) {
         this.phase = "tele";
         a.setController(null);
@@ -624,7 +624,7 @@ class Match {
     if (this.phase === "tele") {
       const left = T_AUTO + T_TRANS + T_TELE - t;
       if (left <= 20 && this.mark("w20")) { this.sound.clip("warn", () => this.sound.whistle()); this.banner("20 SEGUNDOS", "reta final da partida", 2000); }
-      if (left <= 60 && this.mark("min")) { this.banner("1 MINUTO", "Flowers liberadas · Nectar restante pode entrar", 2200); }
+      if (left <= 60 && this.mark("min")) { this.sound.clip("min"); this.banner("1 MINUTO", "Flowers liberadas · Nectar restante pode entrar", 2200); }
       if (left <= 0) {
         this.phase = "post";
         a.setController(() => ({}));
